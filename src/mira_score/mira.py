@@ -1,9 +1,5 @@
 import torch
 from tqdm import tqdm
-import torch.nn.functional as F
-import scipy.spatial.distance as ssd
-import numpy as np
-from scipy.spatial.distance import cdist
 
 def get_device():
     """
@@ -25,26 +21,52 @@ def mira(truth: torch.Tensor,
           device: torch.device = None
           ) -> (torch.Tensor, torch.Tensor):
     """
-    Monte Carlo estimation of predictive probabilities, calibration, and per-model normalized counts.
-    Normalizes all inputs via Z-score (global mean/std across truth and posterior).
+    Compute the Mira score for one or more candidate posteriors.
+
+    For each Monte Carlo run a random region is drawn per ground truth, and the
+    number of posterior samples falling inside it is compared with whether the
+    truth itself falls inside. Averaging the resulting statistic over the T
+    ground truths gives one score per run; the returned score is the mean over
+    runs.
 
     Parameters
     ----------
     truth : Tensor of shape (T, q)
-        Ground-truth parameter vectors (T samples in q dims).
+        Ground-truth parameter vectors (T truths in q dims).
     posterior : Tensor of shape (M, T, S, q)
-        Posterior draws from M models, T truths, S samples each in q dims.
+        Posterior draws from M candidate models, T truths, S samples each in q dims.
+        Every model must be evaluated on the same T truths, in the same order.
     num_runs : int
-        Number of Monte Carlo replications.
+        Number of Monte Carlo region draws to average over. Higher values reduce
+        the Monte Carlo noise on the returned mean but do not change what it
+        converges to.
+    norm : bool
+        If True, z-score truth and posterior with the per-dimension mean and
+        standard deviation of the two pooled together, putting every dimension
+        on a common scale. The same affine map is applied to both, so relative
+        positions are preserved and nothing is compressed into a fixed range.
+    center_choice : Tensor of shape (T, q), optional
+        Fixed region centres to use instead of fresh U[0,1]^q draws each run.
+    reference_choice : Tensor of shape (T, q), optional
+        Reference points defining the region radii instead of a held-out
+        posterior sample. Supply points on the scale of the posterior; radii are
+        taken as the centre-to-reference distances, so references far outside the
+        posterior produce regions that contain every sample.
+    disable_tqdm : bool
+        Suppress the progress bar.
     device : torch.device, optional
-        Computation device; auto-detected if None.
+        Computation device; auto-detected via ``get_device()`` if None.
 
     Returns
     -------
-    score : Tensor of shape (M,)
-        Mira Score per model across runs.
-    pkn_values : Tensor of shape (num_runs, M, T)
-        Probability of truth being in region per run/model/truth.
+    mean_score : Tensor of shape (M,)
+        Mira score per model, averaged over runs. For a perfectly calibrated
+        posterior this converges to 2/3, independently of q.
+    std_score : Tensor of shape (M,)
+        Standard deviation of the per-run score *across* the ``num_runs`` region
+        draws. This is the spread of a single-run score, not the uncertainty on
+        ``mean_score`` (which is smaller by roughly sqrt(num_runs)). For a
+        calibrated model it tracks the theoretical scale sqrt(1 / (18 * T)).
     """
     # Device setup
     device = device or get_device()
@@ -56,21 +78,32 @@ def mira(truth: torch.Tensor,
     if truth.shape != (T, q):
         raise ValueError(f"Expected truth shape {(T, q)}, got {tuple(truth.shape)}")
 
-    # -------------------------
-    # Z-score normalization
-    # -------------------------
-    if norm:
-        min_val = truth.min(dim=0, keepdim=True).values
-        max_val = truth.max(dim=0, keepdim=True).values
-        range_val = max_val - min_val + 1e-8  # avoid divide by zero
+    if center_choice is not None:
+        center_choice = center_choice.to(device)
+    if reference_choice is not None:
+        reference_choice = reference_choice.to(device)
 
-        truth = (truth - min_val) / range_val
-        posterior = (posterior - min_val) / range_val
-    # Constants
-    N = S - 1
+    if norm:
+        flat = posterior.reshape(-1, q)
+        n = truth.shape[0] + flat.shape[0]
+
+        s1 = truth.sum(dim=0) + flat.sum(dim=0)
+        s2 = truth.pow(2).sum(dim=0) + flat.pow(2).sum(dim=0)
+
+        mean = s1 / n
+        std = (s2 / n - mean.pow(2)).clamp_min(0).sqrt() + 1e-8
+
+        truth = (truth - mean) / std
+        posterior = (posterior - mean) / std
+
+        if center_choice is not None:
+            center_choice = (center_choice - mean) / std
+        if reference_choice is not None:
+            reference_choice = (reference_choice - mean) / std
+
+    N = S if reference_choice is not None else S - 1
     max_val = (N + 1) / (N + 2)
 
-    # Pre-allocate
     total_score = torch.zeros((num_runs, M), device=device)
     if disable_tqdm:
         tqdm_iter = range(num_runs)
@@ -88,9 +121,9 @@ def mira(truth: torch.Tensor,
 
         # 3. Random radius per (M, T)
         if reference_choice is not None:
-            # Samples from the prior to define the references
             ref_dists = torch.norm(centers - reference_choice, dim=1)  # (T,)
             radii = ref_dists.unsqueeze(0).expand(M, -1) + 1e-12       # (M, T)
+            masked_dists = dists
         else:
             rand_idx = torch.randint(0, S, (M, T), device=device)
             m_idx = torch.arange(M, device=device)[:, None]
@@ -134,11 +167,27 @@ def mira_bootstrap(truth: torch.Tensor,
                     device: torch.device = None
                     ) -> (torch.Tensor, torch.Tensor, torch.Tensor):
     """
-    Bootstrap wrapper producing per-bootstrap, per-run, per-model n/N arrays.
+    Resample the T ground truths with replacement to get an error bar that
+    reflects the finite size of the evaluation set.
+
+    Parameters
+    ----------
+    truth : Tensor of shape (T, q)
+    posterior : Tensor of shape (M, T, S, q)
+    num_bootstrap : int
+        Number of bootstrap resamples of the T truths.
+    num_runs : int
+        Currently ignored -- each bootstrap replicate is evaluated with a single
+        Monte Carlo region draw. See the repository issues.
+    norm, disable_tqdm, device
+        As in ``mira``.
 
     Returns
     -------
-    boot_score : Tensor of shape (num_bootstrap, M)
+    boot_mean : Tensor of shape (M,)
+        Mean score across bootstrap resamples.
+    boot_std : Tensor of shape (M,)
+        Standard deviation across bootstrap resamples.
     """
     device = device or get_device()
     truth = truth.to(device)

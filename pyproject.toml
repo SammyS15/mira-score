@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=45"]
+requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,16 +7,63 @@ name = "mira_score"
 version = "0.1.7"
 description = "MIRA: A Score for Conditional Distribution Accuracy and Model Comparison"
 readme = "README.md"
-requires-python = ">=3.8"
-license = {text = "MIT"}
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [
+    { name = "Sammy Sharief" },
+    { name = "Justine Zeghal" },
+    { name = "Gabriel Missael Barco" },
+    { name = "Pablo Lemos" },
+    { name = "Yashar Hezaveh" },
+    { name = "Laurence Perreault-Levasseur" },
+]
+keywords = [
+    "simulation-based-inference",
+    "posterior-validation",
+    "calibration",
+    "model-comparison",
+    "bayesian-inference",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
 dependencies = [
-    "tqdm",
     "torch",
-    "scipy",
     "numpy",
+    "tqdm",
 ]
 
+[project.urls]
+Homepage = "https://github.com/SammyS15/mira-score"
+Repository = "https://github.com/SammyS15/mira-score"
+Paper = "https://arxiv.org/abs/2605.02014"
+OpenReview = "https://openreview.net/forum?id=ra2t1V4nml"
+Issues = "https://github.com/SammyS15/mira-score/issues"
+
+# Extras are what `pip install mira_score[plot]` reads.
 [project.optional-dependencies]
+plot = [
+    "matplotlib",    # needed by mira_score.plot_mira_scores
+]
+notebooks = [
+    "matplotlib",
+    "scipy",
+    "tarp",          # only needed by the Baseline Comparison notebooks
+    "jupyterlab",
+]
+
+# PEP 735 group: `uv sync` installs this by default, `pip` never does.
+[dependency-groups]
 dev = [
     "pytest",
     "black",
@@ -25,5 +72,4 @@ dev = [
 
 [tool.setuptools]
 packages = ["mira_score"]
-package-dir = {"" = "src"}
-
+package-dir = { "" = "src" }

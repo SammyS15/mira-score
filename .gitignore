@@ -40,3 +40,12 @@ htmlcov/
 # macOS
 .DS_Store
 
+
+# setuptools-scm leftover
+src/*/_version.py
+
+# uv
+.venv/
+
+# generated example output
+results_mira/

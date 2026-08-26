@@ -1,0 +1,42 @@
+cff-version: 1.2.0
+message: "If you use MIRA in your research, please cite the paper below."
+title: "MIRA: A Score for Conditional Distribution Accuracy and Model Comparison"
+abstract: >-
+  Mira is a sample-based score for assessing the accuracy of a candidate
+  conditional distribution using only joint samples from the true
+  data-generating process.
+type: software
+license: MIT
+repository-code: "https://github.com/SammyS15/mira-score"
+authors:
+  - family-names: Sharief
+    given-names: Sammy
+  - family-names: Zeghal
+    given-names: Justine
+  - family-names: Barco
+    given-names: Gabriel Missael
+  - family-names: Lemos
+    given-names: Pablo
+  - family-names: Hezaveh
+    given-names: Yashar
+  - family-names: Perreault-Levasseur
+    given-names: Laurence
+preferred-citation:
+  type: article
+  title: "MIRA: A Score for Conditional Distribution Accuracy and Model Comparison"
+  year: 2026
+  journal: "arXiv preprint arXiv:2605.02014"
+  url: "https://arxiv.org/abs/2605.02014"
+  authors:
+    - family-names: Sharief
+      given-names: Sammy
+    - family-names: Zeghal
+      given-names: Justine
+    - family-names: Barco
+      given-names: Gabriel Missael
+    - family-names: Lemos
+      given-names: Pablo
+    - family-names: Hezaveh
+      given-names: Yashar
+    - family-names: Perreault-Levasseur
+      given-names: Laurence
