@@ -37,9 +37,8 @@ def mira(truth: torch.Tensor,
         Posterior draws from M candidate models, T truths, S samples each in q dims.
         Every model must be evaluated on the same T truths, in the same order.
     num_runs : int
-        Number of Monte Carlo region draws to average over. Higher values reduce
-        the Monte Carlo noise on the returned mean but do not change what it
-        converges to.
+        Number of region draws. Higher values reduce the Monte Carlo noise on the 
+        estimated mean but do not change what it converges to.
     norm : bool
         If True, z-score truth and posterior with the per-dimension mean and
         standard deviation of the two pooled together, putting every dimension
@@ -59,14 +58,30 @@ def mira(truth: torch.Tensor,
 
     Returns
     -------
-    mean_score : Tensor of shape (M,)
-        Mira score per model, averaged over runs. For a perfectly calibrated
-        posterior this converges to 2/3, independently of q.
+    mira_score : Tensor of shape (M,)
+        Mira score per model, averaged over the ``num_runs`` region draws. For a 
+        perfectly calibrated posterior this converges to 2/3, independently of q.
     std_score : Tensor of shape (M,)
-        Standard deviation of the per-run score *across* the ``num_runs`` region
-        draws. This is the spread of a single-run score, not the uncertainty on
-        ``mean_score`` (which is smaller by roughly sqrt(num_runs)). For a
-        calibrated model it tracks the theoretical scale sqrt(1 / (18 * T)).
+        Standard deviation of the Mira score when using only one region. For the 
+        perfectly calibrated posterior this converges to sqrt(1 / (18 * T)), where 
+        T is the number of truths. When using ``num_runs`` > 1, use ``mira_bootstrap`` 
+        for an error bar on the Mira score ``mean_score``. 
+    """
+    total_score, _ = _mira_scores(truth, posterior, num_runs, norm,
+                                  center_choice, reference_choice,
+                                  disable_tqdm, device)
+
+    # Aggregate across runs
+    mira_score = total_score.mean(dim=0)           # (M,)
+    std_score = total_score.std(dim=0, unbiased=True)  # (M,)
+
+    return mira_score, std_score
+
+def _mira_scores(truth, posterior, num_runs, norm, center_choice,
+                 reference_choice, disable_tqdm, device):
+    """
+    Shared Mira computation. Returns the per-run score, shape (num_runs, M),
+    and each truth's score averaged over the num_runs regions, shape (M, T).
     """
     # Device setup
     device = device or get_device()
@@ -105,6 +120,7 @@ def mira(truth: torch.Tensor,
     max_val = (N + 1) / (N + 2)
 
     total_score = torch.zeros((num_runs, M), device=device)
+    per_truth = torch.zeros((M, T), device=device)
     if disable_tqdm:
         tqdm_iter = range(num_runs)
     else:
@@ -151,12 +167,9 @@ def mira(truth: torch.Tensor,
 
         # 8. Aggregate
         total_score[run] = calib.mean(dim=1)
+        per_truth += calib
 
-    # Aggregate across runs
-    mean_score = total_score.mean(dim=0)           # (M,)
-    std_score = total_score.std(dim=0, unbiased=True)  # (M,)
-
-    return mean_score, std_score
+    return total_score, per_truth / num_runs
 
 def mira_bootstrap(truth: torch.Tensor,
                     posterior: torch.Tensor,
@@ -165,10 +178,16 @@ def mira_bootstrap(truth: torch.Tensor,
                     norm: bool = False,
                     disable_tqdm: bool = False,
                     device: torch.device = None
-                    ) -> (torch.Tensor, torch.Tensor, torch.Tensor):
+                    ) -> (torch.Tensor, torch.Tensor):
     """
-    Resample the T ground truths with replacement to get an error bar that
-    reflects the finite size of the evaluation set.
+    Resample the T ground truths with replacement to get an error bar on the
+    ``mira`` score that reflects the finite size of the evaluation set.
+
+    Each truth's score is first averaged over ``num_runs`` region draws, in a
+    single Mira pass. The bootstrap then resamples whole truths, each keeping
+    all of its regions, and averages their scores. The regions of one truth
+    share that truth and its posterior samples, so they are correlated and must
+    be resampled together.
 
     Parameters
     ----------
@@ -177,10 +196,13 @@ def mira_bootstrap(truth: torch.Tensor,
     num_bootstrap : int
         Number of bootstrap resamples of the T truths.
     num_runs : int
-        Currently ignored -- each bootstrap replicate is evaluated with a single
-        Monte Carlo region draw. See the repository issues.
+        Number of Monte Carlo region draws averaged into each truth's score,
+        as in ``mira``. With ``num_runs=1`` the bootstrap spread matches the
+        single-region scale sqrt(1 / (18 * T)); larger values give the
+        (smaller) spread of the multi-region score ``mira`` returns.
     norm, disable_tqdm, device
-        As in ``mira``.
+        As in ``mira``. With ``norm=True`` the z-scoring uses the full pooled
+        data, exactly as in a plain ``mira`` call.
 
     Returns
     -------
@@ -190,31 +212,17 @@ def mira_bootstrap(truth: torch.Tensor,
         Standard deviation across bootstrap resamples.
     """
     device = device or get_device()
-    truth = truth.to(device)
-    posterior = posterior.to(device)
 
-    M, T, S, q = posterior.shape
-    boot_score = torch.zeros((num_bootstrap, M), device=device)
+    _, per_truth = _mira_scores(truth, posterior, num_runs, norm, None, None,
+                                disable_tqdm, device)          # (M, T)
+    T = per_truth.shape[1]
 
-    for b in tqdm(range(num_bootstrap), desc="Bootstrapping mira"):
-        # Resample
-        idx = torch.randint(0, T, (T,), device=device)
-        truth_bs = truth[idx]
-        posterior_bs = posterior[:, idx, :, :]
-
-        # Run mira
-        mira_bootstrap_score, _ = mira(
-            truth_bs,
-            posterior_bs,
-            num_runs=1,
-            norm=norm,
-            disable_tqdm=disable_tqdm,
-            device=device
-        )
-        boot_score[b] = mira_bootstrap_score
+    # Same resampled truths for every model, so models stay paired.
+    idx = torch.randint(0, T, (num_bootstrap, T), device=device)
+    boot_score = per_truth[:, idx].mean(dim=2)                # (M, num_bootstrap)
 
     # Mean and std across bootstraps
-    boot_mean = boot_score.mean(dim=0)              # (M,)
-    boot_std = boot_score.std(dim=0, unbiased=True) # (M,)
+    boot_mean = boot_score.mean(dim=1)              # (M,)
+    boot_std = boot_score.std(dim=1, unbiased=True) # (M,)
 
     return boot_mean, boot_std
