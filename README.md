@@ -144,7 +144,7 @@ boot_mean, boot_std = mira_bootstrap(
 )
 ```
 
-Do not divide the `std` returned by `mira` by $\sqrt{\text{num\_runs}}$: the
+Do not divide the `std` returned by `mira` by `sqrt(num_runs)`: the
 regions of one truth share that truth and its conditional samples, so they are
 correlated.
 
