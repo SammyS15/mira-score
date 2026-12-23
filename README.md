@@ -7,9 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
 
 Mira tells you how well calibrated a candidate conditional distribution is, using
-only paired samples from the data-generating process. No density evaluations,
-no evidence integral, no reference posterior.
-
+only paired samples from the data-generating process.
 ## Install
 
 ```bash
@@ -33,17 +31,24 @@ pip install "mira-score[plot]"
 ```python
 from mira_score import mira
 
-score, std = mira(truth, posterior, num_runs=100, norm=True)
+score, err = mira(truth, conditional, num_runs=100, norm=True)
 ```
 
-| Argument | Shape | |
+| Argument | Default | Description |
 |---|---|---|
-| `truth` | `(T, q)` | `T` ground-truth parameter vectors in `q` dimensions |
-| `posterior` | `(M, T, S, q)` | `S` posterior samples for each of the same `T` truths, from `M` candidate models |
+| `truth` | required | Tensor `(L, q)`: `L` ground truths in `q` dimensions |
+| `conditional` | required | Tensor `(M, L, S, q)`: `S` samples from the conditional distribution of each of the same `L` truths, from `M` candidate models |
+| `num_runs` | `100` | Number of random regions per truth; more runs reduce Monte Carlo noise |
+| `norm` | `False` | Rescale each dimension to mean 0, std 1 (using truth and conditional samples pooled) so regions land on the data; recommended unless your parameters are already in `[0, 1]` |
 
-The truth at index `t` must stay paired with the posterior samples at index `t`.
-In other words, `posterior[:, t]` must have been generated for the observation
-whose ground truth is `truth[t]`; Mira relies on this correspondence and does
+`mira` returns `(score, err)`, each of shape `(M,)`: the Mira score of each
+model and its error bar, obtained by bootstrapping the truths (see below).
+Other options (`num_bootstrap`, `center_choice`, `reference_choice`, `device`,
+...) are documented in `help(mira)`.
+
+The truth at index `l` must stay paired with the conditional samples at index `l`.
+In other words, `conditional[:, l]` must have been generated for the observation
+whose ground truth is `truth[l]`; Mira relies on this correspondence and does
 not receive the observations themselves.
 
 Mira runs on CPU, CUDA, or Apple Silicon (MPS), picked automatically by
@@ -51,9 +56,9 @@ Mira runs on CPU, CUDA, or Apple Silicon (MPS), picked automatically by
 
 ## Example
 
-A well-calibrated posterior. Each ground truth is drawn from the same Gaussian
-its posterior samples came from, so the truth is simply another draw from that
-posterior — which is what being calibrated means.
+### A calibrated candidate 
+Each truth $θ_i$ is drawn from $\mathcal{N}(c_i, 0.1^2)$, and the candidate's samples for that truth come from the same distribution, so the truth is just one more draw from the
+candidate.
 
 ```python
 import numpy as np
@@ -64,63 +69,70 @@ from mira_score import mira
 rng = np.random.default_rng(42)
 torch.manual_seed(42)
 
-L, N, dim = 1000, 500, 2      # ground truths, posterior samples each, dimensions
+L, S, q = 1000, 500, 2 # ground truths, samples per truth, dimensions
 
-centre = rng.uniform(-5, 5, size=(L, dim))
-truth = rng.normal(centre, 0.1)                                   # (L, dim)
-posterior = rng.normal(centre[:, None, :], 0.1, size=(L, N, dim))  # (L, N, dim)
+centre = rng.uniform(-5, 5, size=(L, q))
+truth = rng.normal(centre, 0.1) # (L, q)
+conditional = rng.normal(
+  centre[:, None, :], 
+  0.1, 
+  size=(L, S, q)
+) # (L, S, q)
 
-truth_t = torch.tensor(truth, dtype=torch.float32)                 # (T, q)
-posterior_t = torch.tensor(posterior, dtype=torch.float32)[None]   # (M, T, S, q)
+truth_t = torch.tensor(truth, dtype=torch.float32) # (L, q)
+conditional_t = torch.tensor(
+  conditional, 
+  dtype=torch.float32
+)[None] # (M, L, S, q) with M = 1
 
-score, std = mira(truth_t, posterior_t, num_runs=100, norm=True)
-print(f"calibrated:  {float(score[0]):.4f} +/- {float(std[0]):.4f}")
+score, err = mira(truth_t, conditional_t, num_runs=100, norm=True)
+print(f"score:  {float(score[0]):.4f} +/- {float(err[0]):.4f}")
 ```
 
 ```
-calibrated:  0.6665 +/- 0.0072
+score:  0.6661 +/- 0.0024
 ```
 
-Now break the correspondence between the truths and the posteriors. The samples
-are exactly the same — they are just paired with the wrong ground truths, so each
-posterior no longer says anything about its truth:
+### A non calibrated candidate 
+
+Now we break the correspondence between the truths and candidate samples. The samples
+are exactly the same, but each set is now paired with the wrong ground truth, so the truth $\theta_i$ is no longer a draw from the conditional distribution it is scored against.
 
 ```python
-shuffled = torch.tensor(posterior[rng.permutation(L)], dtype=torch.float32)[None]
+shuffled = torch.tensor(
+  conditional[rng.permutation(L)], 
+  dtype=torch.float32
+)[None]
 
-score, std = mira(truth_t, shuffled, num_runs=100, norm=True)
-print(f"independent: {float(score[0]):.4f} +/- {float(std[0]):.4f}")
+score, err = mira(truth_t, shuffled, num_runs=100, norm=True)
+print(f"score: {float(score[0]):.4f} +/- {float(err[0]):.4f}")
 ```
 
 ```
-independent: 0.5089 +/- 0.0091
+score: 0.5084 +/- 0.0010
 ```
-
-The score drops from 2/3 to 1/2 — the two reference values. Here, 1/2 means
-the candidate provides no conditional information about the truth because the
-truth–posterior pairing has been made uninformative.
-
-## How to interpret the result
-
-A calibrated posterior scores **2/3**, and this reference value does not depend
-on the number of parameters. How close to 2/3 counts as close is set by the
-number of ground truths `L`, through
-
-$$\sqrt{\frac{1}{18L}}$$
-
-— ±0.0075 at `L = 1000`, ±0.0024 at `L = 10000`.
-
-The direction of the deviation is informative in these calibration examples:
-
-| Score | Reading |
-|---|---|
-| **≈ 2/3** | Consistent with a calibrated posterior |
-| **< 2/3** | Posterior too narrow, or off-centre |
-| **> 2/3** | Often suggests a posterior that is too wide |
-| **≈ 1/2** | Truth–posterior pairing provides little or no conditional information |
 
 For a runnable walkthrough, see the [Getting Started notebook](notebook/Getting%20Started.ipynb).
 
+## How to interpret the result
+
+| Score | Reading |
+|---|---|
+| **2/3** | The conditional distribution is calibrated |
+| **< 2/3** | Overconfident |
+| **> 2/3** | Underconfident |
+
+With `L` ground truths, the score of a calibrated candidate fluctuates around
+2/3. With a single region per truth (`num_runs=1`) the standard deviation is
+exactly
+
+$$\sqrt{\frac{1}{18L}},$$
+
+(±0.0075 at `L = 1000`). Averaging over several regions per truth, as `mira`
+does by default, makes it smaller, so this is only an upper bound. The `err`
+returned by `mira` is the actual error bar: it resamples the truths with
+replacement, each truth keeping all of its regions, since the regions of one
+truth share that truth and its samples and are therefore correlated.
 
 ## Developing
 

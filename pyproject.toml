@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mira_score"
-version = "0.1.7"
+version = "0.2.0"
 description = "MIRA: A Score for Conditional Distribution Accuracy and Model Comparison"
 readme = "README.md"
 requires-python = ">=3.9"
